@@ -482,11 +482,27 @@ fn handle_app_exit(exit_info: AppExitInfo) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Query the currently installed version using the appropriate package manager.
+fn query_installed_version(action: UpdateAction) -> Option<String> {
+    let (cmd, args) = action.version_query_args();
+    let output = std::process::Command::new(cmd)
+        .args(args)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    action.parse_installed_version(&stdout)
+}
+
 /// Run the update action and print the result.
 fn run_update_action(action: UpdateAction) -> anyhow::Result<()> {
     println!();
     let cmd_str = action.command_str();
     println!("Updating Codex via `{cmd_str}`...");
+
+    let version_before = query_installed_version(action);
 
     let status = {
         #[cfg(windows)]
@@ -512,6 +528,19 @@ fn run_update_action(action: UpdateAction) -> anyhow::Result<()> {
     if !status.success() {
         anyhow::bail!("`{cmd_str}` failed with status {status}");
     }
+
+    let version_after = query_installed_version(action);
+
+    if let (Some(before), Some(after)) = (&version_before, &version_after) {
+        if before == after {
+            println!(
+                "\n⚠️  Update command ran but version is still {before} - \
+                 the package manager may have blocked the upgrade (e.g. npm min-release-age policy)."
+            );
+            return Ok(());
+        }
+    }
+
     println!("\n🎉 Update ran successfully! Please restart Codex.");
     Ok(())
 }

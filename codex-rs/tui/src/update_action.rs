@@ -25,6 +25,55 @@ impl UpdateAction {
         shlex::try_join(std::iter::once(command).chain(args.iter().copied()))
             .unwrap_or_else(|_| format!("{command} {}", args.join(" ")))
     }
+
+    /// Returns the command and arguments to query the currently installed version.
+    pub fn version_query_args(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            UpdateAction::NpmGlobalLatest => {
+                ("npm", &["list", "-g", "@openai/codex", "--depth=0"])
+            }
+            UpdateAction::BunGlobalLatest => ("bun", &["pm", "ls", "-g"]),
+            UpdateAction::BrewUpgrade => ("brew", &["list", "--cask", "--versions", "codex"]),
+        }
+    }
+
+    /// Parse the installed version string from the output of the version query command.
+    pub fn parse_installed_version(self, output: &str) -> Option<String> {
+        match self {
+            UpdateAction::NpmGlobalLatest => {
+                // Output looks like: `-- @openai/codex@1.2.3`
+                for line in output.lines() {
+                    if let Some(idx) = line.find("@openai/codex@") {
+                        let after = &line[idx + "@openai/codex@".len()..];
+                        let version = after.split_whitespace().next().unwrap_or(after);
+                        return Some(version.trim().to_string());
+                    }
+                }
+                None
+            }
+            UpdateAction::BunGlobalLatest => {
+                // Output contains lines like: `@openai/codex@1.2.3`
+                for line in output.lines() {
+                    if let Some(idx) = line.find("@openai/codex@") {
+                        let after = &line[idx + "@openai/codex@".len()..];
+                        let version = after.split_whitespace().next().unwrap_or(after);
+                        return Some(version.trim().to_string());
+                    }
+                }
+                None
+            }
+            UpdateAction::BrewUpgrade => {
+                // Output looks like: `codex 1.2.3`
+                for line in output.lines() {
+                    let parts: Vec<&str> = line.split_whitespace().collect();
+                    if parts.len() >= 2 && parts[0] == "codex" {
+                        return Some(parts[1].trim().to_string());
+                    }
+                }
+                None
+            }
+        }
+    }
 }
 
 #[cfg(not(debug_assertions))]
@@ -64,6 +113,52 @@ fn detect_update_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_npm_version_output() {
+        let output = "/usr/local/lib\n\
+                      `-- @openai/codex@1.2.3\n";
+        assert_eq!(
+            UpdateAction::NpmGlobalLatest.parse_installed_version(output),
+            Some("1.2.3".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_npm_version_output_empty() {
+        let output = "/usr/local/lib\n`-- (empty)\n";
+        assert_eq!(
+            UpdateAction::NpmGlobalLatest.parse_installed_version(output),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_bun_version_output() {
+        let output = "@openai/codex@0.9.5\n";
+        assert_eq!(
+            UpdateAction::BunGlobalLatest.parse_installed_version(output),
+            Some("0.9.5".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_brew_version_output() {
+        let output = "codex 0.96.0\n";
+        assert_eq!(
+            UpdateAction::BrewUpgrade.parse_installed_version(output),
+            Some("0.96.0".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_brew_version_no_match() {
+        let output = "some-other-cask 1.0.0\n";
+        assert_eq!(
+            UpdateAction::BrewUpgrade.parse_installed_version(output),
+            None
+        );
+    }
 
     #[test]
     fn detects_update_action_without_env_mutation() {
